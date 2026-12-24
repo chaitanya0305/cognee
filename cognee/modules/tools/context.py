@@ -8,6 +8,10 @@ without another round-trip to the graph.
 via `load_skill` during one agentic loop. Used at SkillRun-write time to
 attribute runs only to skills the agent consulted, not to every skill in
 the prefilter catalog.
+
+`memory_search_scope_var` holds the node_name scope (node_type, node_name,
+node_name_filter_operator) of the search the agent is answering, so the
+`memory_search` tool searches the same scope as the initial retrieval.
 """
 
 from contextvars import ContextVar
@@ -17,3 +21,7 @@ from cognee.modules.engine.models import Skill
 active_skills_var: ContextVar[dict[str, Skill]] = ContextVar("cognee_active_skills")
 
 opened_skills_var: ContextVar[set[str] | None] = ContextVar("cognee_opened_skills", default=None)
+
+memory_search_scope_var: ContextVar[dict | None] = ContextVar(
+    "cognee_memory_search_scope", default=None
+)
