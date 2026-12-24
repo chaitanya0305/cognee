@@ -16,6 +16,7 @@ usually a hub with edges into many times ("the space race", "cold war"), and
 promoting those displaces the entities the question is about.
 """
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from cognee.modules.retrieval.hybrid.results import payload_matches_node_filter
@@ -43,10 +44,18 @@ def attached_node_ids(timestamps: list[dict], nodes_edges: tuple[list, list]) ->
 
 
 async def attached_in_window(
-    graph_engine: Any, timestamps: list[dict], known: set[str], wanted: int
+    graph_engine: Any,
+    timestamps: list[dict],
+    known: set[str],
+    wanted: int,
+    usable: Callable[[list[str]], Awaitable[set[str]]] | None = None,
 ) -> list[str]:
     """The first ``wanted`` nodes attached to ``timestamps``, in ``attached_node_ids``'s
     order, leaving out ``known``, read only as far as needed.
+
+    ``usable``, when given, is asked once about each newly attached node and returns
+    the ones the caller can use; only those are counted and returned, so nodes the
+    caller drops (entities, rows outside the node set) do not use up ``wanted``.
 
     Timestamps are read in their order, in batches that double (1, 2, 4, ...). A node is
     ranked by the first timestamp it is attached to, so once the timestamps read so far
@@ -60,6 +69,7 @@ async def attached_in_window(
     """
     window = {str(ts["id"]) for ts in timestamps}
     ranks: dict[str, int] = {}
+    dropped: set[str] = set()
     new = 0
     start, size = 0, 1
     while start < len(timestamps) and new < wanted:
@@ -67,19 +77,28 @@ async def attached_in_window(
         batch_ids = [str(ts["id"]) for ts in batch]
         _nodes, edges = await graph_engine.get_neighborhood(batch_ids, depth=1)
         order = {ts_id: start + index for index, ts_id in enumerate(batch_ids)}
+        found: list[str] = []
         for source, target, _relationship, _properties in edges:
             rank = order.get(str(target))
             source = str(source)
             if rank is None or source in window:
                 continue
             if source not in ranks:
-                new += source not in known
+                if source not in known:
+                    found.append(source)
                 ranks[source] = rank
             elif rank < ranks[source]:
                 ranks[source] = rank
+        if usable is not None and found:
+            kept = await usable(found)
+            dropped.update(node_id for node_id in found if node_id not in kept)
+            found = [node_id for node_id in found if node_id in kept]
+        new += len(found)
         start, size = start + size, size * 2
     ordered = sorted(ranks, key=lambda node_id: (ranks[node_id], node_id))
-    return [node_id for node_id in ordered if node_id not in known][:wanted]
+    return [node_id for node_id in ordered if node_id not in known and node_id not in dropped][
+        :wanted
+    ]
 
 
 async def retrieve_in_collections(

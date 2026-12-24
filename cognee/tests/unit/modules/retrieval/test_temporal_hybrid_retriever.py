@@ -670,6 +670,58 @@ async def test_window_expansion_is_capped_at_candidate_top_k(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_window_expansion_budget_is_spent_on_chunks_only(monkeypatch):
+    """Cognify links a timestamp to the chunk that mentions it and to the entities
+    dated by it (``marie_curie -born_at-> 1867``). The entities are dropped from the
+    expansion, so they must not use up its budget: 25 entities and 5 rows on one
+    day still add the 5 rows."""
+    entities = [f"entity-{i:02d}" for i in range(25)]
+    rows = [f"row-{i}" for i in range(5)]
+    nodes = [(node_id, {}) for node_id in entities + rows]
+    edges = [(node_id, "ts_1950", "born_at", {}) for node_id in entities] + [
+        (node_id, "ts_1950", "contains", {}) for node_id in rows
+    ]
+    retriever, _engine, _fetch, _extract = _retriever(
+        monkeypatch,
+        anchors=_anchors(chunks=tuple(rows)),
+        interval=WINDOW_1950,
+        candidates=_candidates(),
+        timestamps=[TS_1950],
+        neighborhood=(nodes, edges),
+        vector_rows={
+            "DocumentChunk_text": [{"id": row, "text": row} for row in rows],
+            "Entity_name": [{"id": entity, "name": entity} for entity in entities],
+        },
+    )
+    await retriever.get_retrieved_objects(query="in 1950")
+    assert retriever.last_expansion == set(rows)
+
+
+@pytest.mark.asyncio
+async def test_window_expansion_budget_skips_rows_outside_the_node_set(monkeypatch):
+    """Rows the node-set filter drops do not use up the budget either."""
+    others = [f"a-row-{i:02d}" for i in range(25)]
+    mine = [f"b-row-{i}" for i in range(3)]
+    nodes = [(node_id, {}) for node_id in others + mine]
+    edges = [(node_id, "ts_1950", "order_date", {}) for node_id in others + mine]
+    retriever, _engine, _fetch, _extract = _retriever(
+        monkeypatch,
+        anchors=_anchors(chunks=tuple(mine)),
+        interval=WINDOW_1950,
+        candidates=_candidates(),
+        timestamps=[TS_1950],
+        neighborhood=(nodes, edges),
+        vector_rows={
+            "DltRow_text": [{"id": row, "text": row, "belongs_to_set": ["other"]} for row in others]
+            + [{"id": row, "text": row, "belongs_to_set": ["mine"]} for row in mine]
+        },
+    )
+    retriever.node_name = ["mine"]
+    await retriever.get_retrieved_objects(query="in 1950")
+    assert retriever.last_expansion == set(mine)
+
+
+@pytest.mark.asyncio
 async def test_window_expansion_respects_the_node_set_filter(monkeypatch):
     retriever, _engine, _fetch, _extract = _retriever(
         monkeypatch,

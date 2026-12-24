@@ -134,17 +134,25 @@ class TemporalHybridRetriever(HybridRetriever):
         # Tightest timestamps first: a bare year that also overlaps the window
         # must not spend the budget before the day the question names.
         timestamps = tightest_first(timestamps)
-        attached = await attached_in_window(graph, timestamps, known, self.chunks_top_k)
+        vector = self._unified_engine.vector
+        collections = chunk_collections(await dlt_rows_indexed(vector))
+        hits: dict = {}
+
+        async def retrievable(node_ids: list[str]) -> set[str]:
+            # Entities and rows outside the node set are attached too; resolving each
+            # batch keeps them from using up the budget meant for chunks.
+            for hit in await retrieve_in_collections(
+                vector, collections, node_ids, self.node_name, self.node_name_filter_operator
+            ):
+                hits[result_id(hit)] = hit
+            return {node_id for node_id in node_ids if node_id in hits}
+
+        attached = await attached_in_window(
+            graph, timestamps, known, self.chunks_top_k, retrievable
+        )
         if not attached:
             return candidates
-        vector = self._unified_engine.vector
-        chunks = await retrieve_in_collections(
-            vector,
-            chunk_collections(await dlt_rows_indexed(vector)),
-            attached,
-            self.node_name,
-            self.node_name_filter_operator,
-        )
+        chunks = [hits[node_id] for node_id in attached]
         self.last_expansion = {result_id(chunk) for chunk in chunks}
         if self.include_references:
             await name_chunk_documents(chunks)
